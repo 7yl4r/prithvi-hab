@@ -198,7 +198,7 @@ for idx, row in df.iterrows():
 results_df = pd.DataFrame(results)
 
 # Save results
-output_file = "sentinel3_matches.csv"
+output_file = "sentinel3_images_per_obis_record.csv"
 results_df.to_csv(output_file, index=False)
 print(f"\n✓ Results saved to {output_file}")
 
