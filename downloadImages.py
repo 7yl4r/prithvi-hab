@@ -17,7 +17,7 @@ RETRY_DELAY = 5  # Seconds to wait between retries
 TIMEOUT = 300  # Request timeout in seconds (5 minutes)
 CREDENTIALS_FILE = ".copernicus_credentials.json"  # Cached credentials file
 SKIP_CLOUDY_IMAGES = True  # Skip downloading images above MAX_CLOUD_COVER
-MAX_CLOUD_COVER_DOWNLOAD = 10.0  # Maximum cloud cover to download (if SKIP_CLOUDY_IMAGES=True)
+MAX_CLOUD_COVER_DOWNLOAD = 5.0  # Maximum cloud cover to download (if SKIP_CLOUDY_IMAGES=True)
 
 # Copernicus Data Space Ecosystem authentication
 # Sign up at: https://dataspace.copernicus.eu/

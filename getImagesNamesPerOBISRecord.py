@@ -4,7 +4,7 @@
 # HLS (Harmonized Landsat Sentinel-2) coverage parameters
 TEMPORAL_WINDOW_DAYS = 3  # Search +/- 3 days from observation
 SPATIAL_BUFFER_KM = 50  # Buffer around point for spatial coverage
-MAX_CLOUD_COVER = 10.0  # Maximum cloud cover percentage (0-100)
+MAX_CLOUD_COVER = 5.0  # Maximum cloud cover percentage (0-100)
 # =====================================================================
 
 import pandas as pd
