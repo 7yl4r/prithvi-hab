@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Extract 224x224 pixel patches from Sentinel-3 images around observation points.
+Extract 224x224 pixel patches from Sentinel-2 images around observation points.
 Uses rasterio for geospatial operations.
 """
 
@@ -14,15 +14,18 @@ import os
 import zipfile
 import tempfile
 import shutil
+import glob
 
 # =====================================================================
 # === Configuration
 # =====================================================================
 PATCH_SIZE = 224  # Size of patch in pixels (224x224)
-INPUT_DIR = "sentinel3_images"  # Directory with downloaded Sentinel-3 images
+INPUT_DIR = "sentinel2_images"  # Directory with downloaded Sentinel-2 images
 OUTPUT_DIR = "patches"  # Directory to save extracted patches
 METADATA_FILE = "downloaded_images_metadata.csv"  # CSV with observation points
-BAND_PATTERN = "Oa*_reflectance.nc"  # Pattern for Sentinel-3 OLCI bands
+# Sentinel-2 bands to extract (10m and 20m resolution)
+BANDS_10M = ['B02', 'B03', 'B04', 'B08']  # Blue, Green, Red, NIR
+BANDS_20M = ['B05', 'B06', 'B07', 'B8A', 'B11', 'B12']  # Red Edge, SWIR
 # =====================================================================
 
 def extract_patch_from_image(
@@ -109,7 +112,7 @@ def find_geotiff_in_zip(zip_path: str) -> list:
         print(f"    Error reading zip: {e}")
         return []
 
-def process_sentinel3_zip(
+def process_sentinel2_zip(
     zip_path: str,
     lat: float,
     lon: float,
@@ -117,12 +120,12 @@ def process_sentinel3_zip(
     patch_size: int = PATCH_SIZE
 ) -> bool:
     """
-    Extract a patch from a Sentinel-3 zip file.
+    Extract a patch from a Sentinel-2 zip file.
     
     Parameters:
     -----------
     zip_path : str
-        Path to the Sentinel-3 zip file
+        Path to the Sentinel-2 zip file
     lat : float
         Latitude of center point
     lon : float
@@ -140,166 +143,143 @@ def process_sentinel3_zip(
     with tempfile.TemporaryDirectory() as temp_dir:
         try:
             # Extract zip file
+            print(f"    Extracting zip file...")
             with zipfile.ZipFile(zip_path, 'r') as z:
                 z.extractall(temp_dir)
             
-            # Find the .SEN3 directory
-            sen3_dirs = [d for d in os.listdir(temp_dir) if d.endswith('.SEN3')]
-            if not sen3_dirs:
-                print(f"    Error: No .SEN3 directory found")
+            # Find the .SAFE directory
+            safe_dirs = [d for d in os.listdir(temp_dir) if d.endswith('.SAFE')]
+            if not safe_dirs:
+                print(f"    Error: No .SAFE directory found")
                 return False
             
-            sen3_path = os.path.join(temp_dir, sen3_dirs[0])
+            safe_path = os.path.join(temp_dir, safe_dirs[0])
+            granule_path = os.path.join(safe_path, 'GRANULE')
             
-            # Find reflectance NetCDF files
-            nc_files = [f for f in os.listdir(sen3_path) 
-                       if f.endswith('_reflectance.nc') and f.startswith('Oa')]
-            
-            if not nc_files:
-                print(f"    Error: No reflectance files found")
+            if not os.path.exists(granule_path):
+                print(f"    Error: GRANULE directory not found")
                 return False
             
-            # Sort bands numerically
-            nc_files.sort()
-            
-            # Read geo_coordinates.nc for lat/lon grids
-            geo_file = os.path.join(sen3_path, 'geo_coordinates.nc')
-            if not os.path.exists(geo_file):
-                print(f"    Error: geo_coordinates.nc not found")
+            # Find granule subdirectory
+            granules = [d for d in os.listdir(granule_path) if os.path.isdir(os.path.join(granule_path, d))]
+            if not granules:
+                print(f"    Error: No granule subdirectory found")
                 return False
             
-            # Open geo_coordinates to get latitude/longitude arrays
-            with rasterio.open(f"netcdf:{geo_file}:latitude") as lat_src:
-                lat_data = lat_src.read(1)
+            img_data_path = os.path.join(granule_path, granules[0], 'IMG_DATA')
+            
+            # For L2A, bands are in R10m, R20m, R60m subdirectories
+            r10m_path = os.path.join(img_data_path, 'R10m')
+            r20m_path = os.path.join(img_data_path, 'R20m')
+            
+            # Find a reference band (use B04 - Red at 10m) to get coordinates
+            ref_band_files = glob.glob(os.path.join(r10m_path, '*_B04_10m.jp2'))
+            if not ref_band_files:
+                # Try without R10m subdirectory (older format)
+                ref_band_files = glob.glob(os.path.join(img_data_path, '*_B04.jp2'))
+            
+            if not ref_band_files:
+                print(f"    Error: Reference band B04 not found")
+                return False
+            
+            ref_band_path = ref_band_files[0]
+            print(f"    Using reference band: {os.path.basename(ref_band_path)}")
+            
+            # Open reference band to get geolocation
+            with rasterio.open(ref_band_path) as src:
+                # Convert lat/lon to pixel coordinates
+                row, col = rowcol(src.transform, lon, lat)
                 
-            with rasterio.open(f"netcdf:{geo_file}:longitude") as lon_src:
-                lon_data = lon_src.read(1)
-            
-            # Check if coordinates are in microdegrees (scaled by 1e6)
-            # Sentinel-3 OLCI often stores coordinates this way
-            if lat_data.max() > 360 or lat_data.min() < -360:
-                print(f"    Detected microdegree coordinates, converting to degrees...")
-                lat_data = lat_data / 1e6
-                lon_data = lon_data / 1e6
-            
-            print(f"    Image dimensions: {lat_data.shape[0]} rows x {lat_data.shape[1]} cols")
-            print(f"    Image lat range: {lat_data.min():.4f} to {lat_data.max():.4f}")
-            print(f"    Image lon range: {lon_data.min():.4f} to {lon_data.max():.4f}")
-            print(f"    Target location: lat={lat:.4f}, lon={lon:.4f}")
-            
-            # Find the closest pixel to our target lat/lon
-            # Calculate distance from each pixel to target point
-            dist = np.sqrt((lat_data - lat)**2 + (lon_data - lon)**2)
-            min_idx = np.unravel_index(np.argmin(dist), dist.shape)
-            center_row, center_col = min_idx
-            min_distance = dist[center_row, center_col]
-            
-            print(f"    Found center at pixel ({center_row}, {center_col})")
-            print(f"    Distance from target: {min_distance:.4f} degrees (~{min_distance * 111:.1f} km)")
-            print(f"    Actual center location: lat={lat_data[center_row, center_col]:.4f}, lon={lon_data[center_row, center_col]:.4f}")
-            
-            # Warn if the distance is too large
-            if min_distance > 0.1:  # More than ~11 km away
-                print(f"    WARNING: Center point is {min_distance * 111:.1f} km from target - may not contain observation!")
-            
-            # Calculate patch boundaries
-            half_size = patch_size // 2
-            row_start = max(0, center_row - half_size)
-            col_start = max(0, center_col - half_size)
-            
-            # Ensure we get exactly patch_size x patch_size if possible
-            row_end = row_start + patch_size
-            col_end = col_start + patch_size
-            
-            # Adjust if patch extends beyond bounds
-            if row_end > lat_data.shape[0]:
-                row_end = lat_data.shape[0]
-                row_start = max(0, row_end - patch_size)
-            
-            if col_end > lat_data.shape[1]:
-                col_end = lat_data.shape[1]
-                col_start = max(0, col_end - patch_size)
-            
-            actual_height = row_end - row_start
-            actual_width = col_end - col_start
-            
-            print(f"    Extracting patch: rows {row_start}-{row_end}, cols {col_start}-{col_end}")
-            print(f"    Patch size: {actual_height} x {actual_width}")
-            
-            # Get lat/lon bounds of the actual patch
-            patch_lat = lat_data[row_start:row_end, col_start:col_end]
-            patch_lon = lon_data[row_start:row_end, col_start:col_end]
-            print(f"    Patch lat range: {patch_lat.min():.4f} to {patch_lat.max():.4f}")
-            print(f"    Patch lon range: {patch_lon.min():.4f} to {patch_lon.max():.4f}")
-            print(f"    Patch center: lat={patch_lat[actual_height//2, actual_width//2]:.4f}, lon={patch_lon[actual_height//2, actual_width//2]:.4f}")
-            
-            if actual_height < patch_size or actual_width < patch_size:
-                print(f"    Warning: Image too small, patch will be {actual_height}x{actual_width} instead of {patch_size}x{patch_size}")
-            
-            # Read all bands for this patch
-            print(f"    Reading {len(nc_files)} bands...")
-            band_data = []
-            
-            for nc_file in nc_files:
-                nc_path = os.path.join(sen3_path, nc_file)
-                # Extract band name from filename (e.g., 'Oa01' from 'Oa01_reflectance.nc')
-                band_name = nc_file.split('_')[0]
+                print(f"    Image dimensions: {src.height} rows x {src.width} cols")
+                print(f"    Image bounds: {src.bounds}")
+                print(f"    Target location: lat={lat:.4f}, lon={lon:.4f}")
+                print(f"    Found center at pixel ({row}, {col})")
                 
-                try:
-                    with rasterio.open(f"netcdf:{nc_path}:{band_name}_reflectance") as src:
-                        # Read the patch window
-                        window = Window(col_start, row_start, actual_width, actual_height)
-                        band = src.read(1, window=window)
-                        band_data.append(band)
-                except Exception as e:
-                    print(f"    Warning: Could not read {nc_file}: {e}")
+                # Calculate window boundaries (centered on point)
+                half_size = patch_size // 2
+                col_off = int(col) - half_size
+                row_off = int(row) - half_size
+                
+                # Check if window is within image bounds
+                if (col_off < 0 or row_off < 0 or 
+                    col_off + patch_size > src.width or 
+                    row_off + patch_size > src.height):
+                    print(f"    Adjusting patch to fit within bounds...")
+                    col_off = max(0, min(col_off, src.width - patch_size))
+                    row_off = max(0, min(row_off, src.height - patch_size))
+                    
+                    if col_off < 0 or row_off < 0:
+                        print(f"    Error: Image too small for {patch_size}x{patch_size} patch")
+                        return False
+                
+                # Define window
+                window = Window(col_off, row_off, patch_size, patch_size)
+                
+                # Get bounds of the patch
+                patch_transform = src.window_transform(window)
+                patch_bounds = rasterio.windows.bounds(window, src.transform)
+                
+                print(f"    Extracting patch: rows {row_off}-{row_off+patch_size}, cols {col_off}-{col_off+patch_size}")
+                print(f"    Patch bounds: {patch_bounds}")
+                
+                crs = src.crs
             
-            if not band_data:
+            # Read all 10m bands
+            print(f"    Reading 10m resolution bands...")
+            band_data_10m = []
+            band_names = []
+            
+            for band in BANDS_10M:
+                band_files = glob.glob(os.path.join(r10m_path, f'*_{band}_10m.jp2'))
+                if not band_files:
+                    band_files = glob.glob(os.path.join(img_data_path, f'*_{band}.jp2'))
+                
+                if band_files:
+                    try:
+                        with rasterio.open(band_files[0]) as band_src:
+                            band_array = band_src.read(1, window=window)
+                            band_data_10m.append(band_array)
+                            band_names.append(band)
+                            print(f"      Read band {band}")
+                    except Exception as e:
+                        print(f"      Warning: Could not read {band}: {e}")
+            
+            # Read all 20m bands (need to resample to 10m resolution)
+            print(f"    Reading 20m resolution bands...")
+            for band in BANDS_20M:
+                band_files = glob.glob(os.path.join(r20m_path, f'*_{band}_20m.jp2'))
+                if not band_files:
+                    band_files = glob.glob(os.path.join(img_data_path, f'*_{band}.jp2'))
+                
+                if band_files:
+                    try:
+                        with rasterio.open(band_files[0]) as band_src:
+                            # Calculate corresponding window at 20m resolution
+                            # 20m bands are half the resolution, so adjust window
+                            window_20m = Window(col_off // 2, row_off // 2, patch_size // 2, patch_size // 2)
+                            band_array = band_src.read(
+                                1,
+                                window=window_20m,
+                                out_shape=(patch_size, patch_size),
+                                resampling=rasterio.enums.Resampling.bilinear
+                            )
+                            band_data_10m.append(band_array)
+                            band_names.append(band)
+                            print(f"      Read and resampled band {band}")
+                    except Exception as e:
+                        print(f"      Warning: Could not read {band}: {e}")
+            
+            if not band_data_10m:
                 print(f"    Error: No bands could be read")
                 return False
             
             # Stack bands into a single array
-            patch_array = np.stack(band_data, axis=0)
+            patch_array = np.stack(band_data_10m, axis=0)
             
-            # Check if we need to flip the array vertically
-            # If latitude decreases with increasing row index, we need to flip
-            if patch_lat[0, 0] < patch_lat[-1, 0]:
-                print(f"    Flipping patch vertically (lat increases with row)")
-                patch_array = np.flip(patch_array, axis=1)
-                patch_lat = np.flip(patch_lat, axis=0)
-                patch_lon = np.flip(patch_lon, axis=0)
-            
-            # Print statistics about the data
-            print(f"    Patch data shape: {patch_array.shape}")
-            print(f"    Patch data range: {patch_array.min():.4f} to {patch_array.max():.4f}")
-            print(f"    Patch mean reflectance: {patch_array.mean():.4f}")
-            
-            # Count valid (non-fill) pixels in first band
-            valid_pixels = np.sum(~np.isnan(patch_array[0]) & (patch_array[0] >= 0) & (patch_array[0] < 1.5))
-            total_pixels = patch_array[0].size
-            print(f"    Valid pixels: {valid_pixels}/{total_pixels} ({100*valid_pixels/total_pixels:.1f}%)")
-            
-            # Create proper geotransform using the actual lat/lon coordinates
-            # Calculate approximate pixel size (not perfectly regular for OLCI)
-            # Use corners to estimate resolution
-            lon_min = patch_lon.min()
-            lon_max = patch_lon.max()
-            lat_min = patch_lat.min()
-            lat_max = patch_lat.max()
-            
-            # Pixel size (note: lat increases upward, so pixel height is negative)
-            pixel_width = (lon_max - lon_min) / actual_width
-            pixel_height = -(lat_max - lat_min) / actual_height  # Negative because lat decreases downward in image
-            
-            # Transform: top-left corner coordinates
-            from rasterio.transform import from_bounds
-            transform = from_bounds(lon_min, lat_min, lon_max, lat_max, actual_width, actual_height)
-            
-            # Use WGS84 CRS (EPSG:4326)
-            from rasterio.crs import CRS
-            crs = CRS.from_epsg(4326)
-            
-            print(f"    Geotransform: origin=({lon_min:.4f}, {lat_max:.4f}), pixel_size=({pixel_width:.6f}, {pixel_height:.6f})")
+            # Print statistics
+            print(f"    Patch data shape: {patch_array.shape} ({len(band_names)} bands)")
+            print(f"    Patch data range: {patch_array.min()} to {patch_array.max()}")
+            print(f"    Bands included: {', '.join(band_names)}")
             
             # Save patch as GeoTIFF
             with rasterio.open(
@@ -311,32 +291,26 @@ def process_sentinel3_zip(
                 count=patch_array.shape[0],
                 dtype=patch_array.dtype,
                 crs=crs,
-                transform=transform,
+                transform=patch_transform,
                 compress='lzw'
             ) as dst:
                 dst.write(patch_array)
                 # Add band descriptions
-                for i, nc_file in enumerate(nc_files[:len(band_data)], 1):
-                    band_name = nc_file.split('_')[0]
+                for i, band_name in enumerate(band_names, 1):
                     dst.set_band_description(i, band_name)
             
-            # Save lat/lon coordinates as separate files for verification
-            coord_base = output_path.replace('.tif', '')
-            np.save(f"{coord_base}_lat.npy", patch_lat)
-            np.save(f"{coord_base}_lon.npy", patch_lon)
-            print(f"    Saved coordinate files: {coord_base}_lat.npy and {coord_base}_lon.npy")
-            
+            print(f"    ✓ Patch saved successfully")
             return True
             
         except Exception as e:
-            print(f"    Error processing Sentinel-3 zip: {e}")
+            print(f"    Error processing Sentinel-2 zip: {e}")
             import traceback
             traceback.print_exc()
             return False
 
 # === Main Processing ===
 print("=" * 60)
-print("Sentinel-3 Patch Extraction")
+print("Sentinel-2 Patch Extraction")
 print("=" * 60)
 
 # Create output directory
@@ -379,7 +353,7 @@ for idx, row in df.iterrows():
         continue
     
     # Extract patch
-    success = process_sentinel3_zip(
+    success = process_sentinel2_zip(
         image_path, obs_lat, obs_lon, output_path, PATCH_SIZE
     )
     
