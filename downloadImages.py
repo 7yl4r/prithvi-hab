@@ -16,6 +16,8 @@ MAX_RETRIES = 3  # Number of retry attempts for failed downloads
 RETRY_DELAY = 5  # Seconds to wait between retries
 TIMEOUT = 300  # Request timeout in seconds (5 minutes)
 CREDENTIALS_FILE = ".copernicus_credentials.json"  # Cached credentials file
+SKIP_CLOUDY_IMAGES = True  # Skip downloading images above MAX_CLOUD_COVER
+MAX_CLOUD_COVER_DOWNLOAD = 20.0  # Maximum cloud cover to download (if SKIP_CLOUDY_IMAGES=True)
 
 # Copernicus Data Space Ecosystem authentication
 # Sign up at: https://dataspace.copernicus.eu/
@@ -152,6 +154,10 @@ df['download_url'] = df['download_url'].str.replace(
 )
 
 print(f"Found {len(df)} records with download URLs")
+if SKIP_CLOUDY_IMAGES:
+    print(f"Cloud filter: Skipping images with > {MAX_CLOUD_COVER_DOWNLOAD}% cloud cover")
+else:
+    print(f"Cloud filter: Disabled (will download all images)")
 print(f"Images will be saved to: {OUTPUT_DIR}/\n")
 
 # Create output directory if it doesn't exist
@@ -235,6 +241,7 @@ def download_image(url: str, output_path: str, access_token: str, max_retries: i
 successful_downloads = 0
 failed_downloads = 0
 skipped_downloads = 0
+skipped_cloudy = 0
 
 # Track download metadata for CSV output
 download_records = []
@@ -247,10 +254,18 @@ for idx, row in df.iterrows():
     observation_date = row['observation_date']
     observation_lat = row['observation_lat']
     observation_lon = row['observation_lon']
+    cloud_cover = row.get('cloud_cover_percentage', 100.0)
     
     if pd.isna(download_url) or pd.isna(image_name):
         print(f"Record {record_id}: Missing URL or name, skipping...")
         skipped_downloads += 1
+        continue
+    
+    # Check cloud cover filter
+    if SKIP_CLOUDY_IMAGES and cloud_cover > MAX_CLOUD_COVER_DOWNLOAD:
+        print(f"Record {record_id}: {image_name}")
+        print(f"  ⊗ Skipping: {cloud_cover:.1f}% cloud cover (max: {MAX_CLOUD_COVER_DOWNLOAD}%)")
+        skipped_cloudy += 1
         continue
     
     # Create output filename (use .zip extension as Sentinel-3 products are typically zipped)
@@ -291,7 +306,9 @@ print("=== Download Summary ===")
 print(f"Total records: {len(df)}")
 print(f"Successful downloads: {successful_downloads}")
 print(f"Failed downloads: {failed_downloads}")
-print(f"Skipped: {skipped_downloads}")
+print(f"Skipped (missing data): {skipped_downloads}")
+if SKIP_CLOUDY_IMAGES:
+    print(f"Skipped (too cloudy): {skipped_cloudy}")
 print(f"\nImages saved to: {os.path.abspath(OUTPUT_DIR)}/")
 if download_records:
     print(f"Metadata saved to: downloaded_images_metadata.csv")

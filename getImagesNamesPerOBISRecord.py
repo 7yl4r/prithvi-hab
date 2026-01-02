@@ -4,6 +4,7 @@
 # HLS (Harmonized Landsat Sentinel-2) coverage parameters
 TEMPORAL_WINDOW_DAYS = 3  # Search +/- 3 days from observation
 SPATIAL_BUFFER_KM = 50  # Buffer around point for spatial coverage
+MAX_CLOUD_COVER = 20.0  # Maximum cloud cover percentage (0-100)
 # =====================================================================
 
 import pandas as pd
@@ -77,7 +78,8 @@ def search_hls_images(
     params = {
         "$filter": filter_query,
         "$top": 100,  # Max results
-        "$orderby": "ContentDate/Start asc"
+        "$orderby": "ContentDate/Start asc",
+        "$expand": "Attributes"  # Expand to include attributes like cloud cover
     }
     
     try:
@@ -110,13 +112,57 @@ def calculate_temporal_distance(obs_date: str, image_date: str) -> float:
         print(f"    Date parsing error: {e} (obs: {obs_date}, img: {image_date})")
         return float('inf')
 
-def find_best_match(images: List[Dict], obs_date: str) -> Dict:
-    """Find the image with the smallest temporal distance to observation."""
+def get_cloud_cover(image: Dict) -> float:
+    """Extract cloud cover percentage from image metadata."""
+    try:
+        # Debug: print structure of first few images
+        # Uncomment to see the actual structure
+        # print(f"    DEBUG - Image keys: {image.keys()}")
+        # if 'Attributes' in image:
+        #     print(f"    DEBUG - Attributes: {image['Attributes']}")
+        
+        # Try different possible locations for cloud cover
+        # Option 1: Direct in Attributes array
+        attributes = image.get('Attributes', [])
+        if isinstance(attributes, list):
+            for attr in attributes:
+                if isinstance(attr, dict) and attr.get('Name') == 'cloudCover':
+                    return float(attr.get('Value', 100.0))
+        
+        # Option 2: In a nested structure
+        if isinstance(attributes, dict):
+            cloud_cover = attributes.get('cloudCover')
+            if cloud_cover is not None:
+                return float(cloud_cover)
+        
+        # Option 3: Direct property
+        if 'cloudCover' in image:
+            return float(image['cloudCover'])
+        
+        # Option 4: In ContentDate or other metadata
+        content_date = image.get('ContentDate', {})
+        if isinstance(content_date, dict) and 'cloudCover' in content_date:
+            return float(content_date['cloudCover'])
+        
+        return 100.0  # Default to 100% if not found
+    except Exception as e:
+        # print(f"    DEBUG - Cloud cover extraction error: {e}")
+        return 100.0
+
+def find_best_match(images: List[Dict], obs_date: str, max_cloud_cover: float = 50.0) -> Dict:
+    """Find the image with the smallest temporal distance to observation and acceptable cloud cover."""
     if not images:
         return None
     
+    # Filter by cloud cover first
+    low_cloud_images = [img for img in images if get_cloud_cover(img) <= max_cloud_cover]
+    
+    if not low_cloud_images:
+        print(f"    Warning: No images with cloud cover <= {max_cloud_cover}%, skipping record")
+        return None
+    
     best_image = min(
-        images,
+        low_cloud_images,
         key=lambda x: calculate_temporal_distance(
             obs_date,
             x.get('ContentDate', {}).get('Start', '')
@@ -128,13 +174,14 @@ def find_best_match(images: List[Dict], obs_date: str) -> Dict:
 print(f"Processing {len(df)} K. brevis bloom records...")
 print(f"Temporal window: ±{TEMPORAL_WINDOW_DAYS} days")
 print(f"Spatial buffer: {SPATIAL_BUFFER_KM} km")
+print(f"Max cloud cover: {MAX_CLOUD_COVER}%")
 print(f"Using Sentinel-2 Level-2A (30m resolution)\n")
 
 results = []
 
 for idx, row in df.iterrows():
-    if idx > 10: 
-        break  # TODO: remove after testing
+    if idx > 20: # Limit for testing; TODO: remove or adjust as needed
+        break
     # Extract location and date
     lat = row.get('decimalLatitude') or row.get('latitude')
     lon = row.get('decimalLongitude') or row.get('longitude')
@@ -155,43 +202,33 @@ for idx, row in df.iterrows():
     # Search for HLS/Sentinel-2 images
     images = search_hls_images(lat, lon, date)
     
-    # Debug: show first image structure if found
-    # if images and idx < 3:  # Only for first few records
-    #     print(f"    DEBUG - Sample image data: {images[0]}")
-    
     if images:
-        best_match = find_best_match(images, date)
-        temporal_diff = calculate_temporal_distance(
-            date,
-            best_match.get('ContentDate', {}).get('Start', '')
-        )
+        best_match = find_best_match(images, date, max_cloud_cover=MAX_CLOUD_COVER)
         
-        results.append({
-            'record_id': idx,
-            'observation_date': date,
-            'observation_lat': lat,
-            'observation_lon': lon,
-            'num_images_found': len(images),
-            'best_match_id': best_match.get('Id'),
-            'best_match_name': best_match.get('Name'),
-            'best_match_date': best_match.get('ContentDate', {}).get('Start'),
-            'temporal_difference_days': round(temporal_diff, 2),
-            'download_url': f"https://catalogue.dataspace.copernicus.eu/odata/v1/Products({best_match.get('Id')})/$value"
-        })
-        print(f"  ✓ Found {len(images)} images, best match: {temporal_diff:.2f} days difference")
+        if best_match:  # Only add row if we found an acceptable match
+            temporal_diff = calculate_temporal_distance(
+                date,
+                best_match.get('ContentDate', {}).get('Start', '')
+            )
+            cloud_cover = get_cloud_cover(best_match)
+            
+            results.append({
+                'record_id': idx,
+                'observation_date': date,
+                'observation_lat': lat,
+                'observation_lon': lon,
+                'num_images_found': len(images),
+                'best_match_id': best_match.get('Id'),
+                'best_match_name': best_match.get('Name'),
+                'best_match_date': best_match.get('ContentDate', {}).get('Start'),
+                'temporal_difference_days': round(temporal_diff, 2),
+                'cloud_cover_percentage': round(cloud_cover, 2),
+                'download_url': f"https://catalogue.dataspace.copernicus.eu/odata/v1/Products({best_match.get('Id')})/$value"
+            })
+            print(f"  ✓ Found {len(images)} images, best match: {temporal_diff:.2f} days, {cloud_cover:.1f}% clouds")
+        else:
+            print(f"  ✗ Found {len(images)} images but none with acceptable cloud cover")
     else:
-        results.append({
-            'record_id': idx,
-            'observation_date': date,
-            'observation_lat': lat,
-            'observation_lon': lon,
-            'num_images_found': 0,
-            'best_match_id': None,
-            'best_match_name': None,
-            'best_match_date': None,
-            'temporal_difference_days': None,
-            'download_url': None
-        })
         print(f"  ✗ No matching images found")
     
     # Rate limiting - be nice to the API
