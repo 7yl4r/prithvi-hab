@@ -175,15 +175,32 @@ def process_sentinel3_zip(
             with rasterio.open(f"netcdf:{geo_file}:longitude") as lon_src:
                 lon_data = lon_src.read(1)
             
+            # Check if coordinates are in microdegrees (scaled by 1e6)
+            # Sentinel-3 OLCI often stores coordinates this way
+            if lat_data.max() > 360 or lat_data.min() < -360:
+                print(f"    Detected microdegree coordinates, converting to degrees...")
+                lat_data = lat_data / 1e6
+                lon_data = lon_data / 1e6
+            
             print(f"    Image dimensions: {lat_data.shape[0]} rows x {lat_data.shape[1]} cols")
+            print(f"    Image lat range: {lat_data.min():.4f} to {lat_data.max():.4f}")
+            print(f"    Image lon range: {lon_data.min():.4f} to {lon_data.max():.4f}")
+            print(f"    Target location: lat={lat:.4f}, lon={lon:.4f}")
             
             # Find the closest pixel to our target lat/lon
             # Calculate distance from each pixel to target point
             dist = np.sqrt((lat_data - lat)**2 + (lon_data - lon)**2)
             min_idx = np.unravel_index(np.argmin(dist), dist.shape)
             center_row, center_col = min_idx
+            min_distance = dist[center_row, center_col]
             
             print(f"    Found center at pixel ({center_row}, {center_col})")
+            print(f"    Distance from target: {min_distance:.4f} degrees (~{min_distance * 111:.1f} km)")
+            print(f"    Actual center location: lat={lat_data[center_row, center_col]:.4f}, lon={lon_data[center_row, center_col]:.4f}")
+            
+            # Warn if the distance is too large
+            if min_distance > 0.1:  # More than ~11 km away
+                print(f"    WARNING: Center point is {min_distance * 111:.1f} km from target - may not contain observation!")
             
             # Calculate patch boundaries
             half_size = patch_size // 2
@@ -208,6 +225,13 @@ def process_sentinel3_zip(
             
             print(f"    Extracting patch: rows {row_start}-{row_end}, cols {col_start}-{col_end}")
             print(f"    Patch size: {actual_height} x {actual_width}")
+            
+            # Get lat/lon bounds of the actual patch
+            patch_lat = lat_data[row_start:row_end, col_start:col_end]
+            patch_lon = lon_data[row_start:row_end, col_start:col_end]
+            print(f"    Patch lat range: {patch_lat.min():.4f} to {patch_lat.max():.4f}")
+            print(f"    Patch lon range: {patch_lon.min():.4f} to {patch_lon.max():.4f}")
+            print(f"    Patch center: lat={patch_lat[actual_height//2, actual_width//2]:.4f}, lon={patch_lon[actual_height//2, actual_width//2]:.4f}")
             
             if actual_height < patch_size or actual_width < patch_size:
                 print(f"    Warning: Image too small, patch will be {actual_height}x{actual_width} instead of {patch_size}x{patch_size}")
@@ -237,6 +261,16 @@ def process_sentinel3_zip(
             # Stack bands into a single array
             patch_array = np.stack(band_data, axis=0)
             
+            # Print statistics about the data
+            print(f"    Patch data shape: {patch_array.shape}")
+            print(f"    Patch data range: {patch_array.min():.4f} to {patch_array.max():.4f}")
+            print(f"    Patch mean reflectance: {patch_array.mean():.4f}")
+            
+            # Count valid (non-fill) pixels in first band
+            valid_pixels = np.sum(~np.isnan(patch_array[0]) & (patch_array[0] >= 0) & (patch_array[0] < 1.5))
+            total_pixels = patch_array[0].size
+            print(f"    Valid pixels: {valid_pixels}/{total_pixels} ({100*valid_pixels/total_pixels:.1f}%)")
+            
             # Create a simple transform (pixel coordinates, not georeferenced)
             # Since OLCI data uses irregular grids, we'll save as pixel coordinates
             from rasterio.transform import from_origin
@@ -259,6 +293,12 @@ def process_sentinel3_zip(
                 for i, nc_file in enumerate(nc_files[:len(band_data)], 1):
                     band_name = nc_file.split('_')[0]
                     dst.set_band_description(i, band_name)
+            
+            # Save lat/lon coordinates as separate files for verification
+            coord_base = output_path.replace('.tif', '')
+            np.save(f"{coord_base}_lat.npy", patch_lat)
+            np.save(f"{coord_base}_lon.npy", patch_lon)
+            print(f"    Saved coordinate files: {coord_base}_lat.npy and {coord_base}_lon.npy")
             
             return True
             
