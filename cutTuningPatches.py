@@ -261,6 +261,14 @@ def process_sentinel3_zip(
             # Stack bands into a single array
             patch_array = np.stack(band_data, axis=0)
             
+            # Check if we need to flip the array vertically
+            # If latitude decreases with increasing row index, we need to flip
+            if patch_lat[0, 0] < patch_lat[-1, 0]:
+                print(f"    Flipping patch vertically (lat increases with row)")
+                patch_array = np.flip(patch_array, axis=1)
+                patch_lat = np.flip(patch_lat, axis=0)
+                patch_lon = np.flip(patch_lon, axis=0)
+            
             # Print statistics about the data
             print(f"    Patch data shape: {patch_array.shape}")
             print(f"    Patch data range: {patch_array.min():.4f} to {patch_array.max():.4f}")
@@ -271,10 +279,27 @@ def process_sentinel3_zip(
             total_pixels = patch_array[0].size
             print(f"    Valid pixels: {valid_pixels}/{total_pixels} ({100*valid_pixels/total_pixels:.1f}%)")
             
-            # Create a simple transform (pixel coordinates, not georeferenced)
-            # Since OLCI data uses irregular grids, we'll save as pixel coordinates
-            from rasterio.transform import from_origin
-            transform = from_origin(col_start, row_start, 1.0, 1.0)
+            # Create proper geotransform using the actual lat/lon coordinates
+            # Calculate approximate pixel size (not perfectly regular for OLCI)
+            # Use corners to estimate resolution
+            lon_min = patch_lon.min()
+            lon_max = patch_lon.max()
+            lat_min = patch_lat.min()
+            lat_max = patch_lat.max()
+            
+            # Pixel size (note: lat increases upward, so pixel height is negative)
+            pixel_width = (lon_max - lon_min) / actual_width
+            pixel_height = -(lat_max - lat_min) / actual_height  # Negative because lat decreases downward in image
+            
+            # Transform: top-left corner coordinates
+            from rasterio.transform import from_bounds
+            transform = from_bounds(lon_min, lat_min, lon_max, lat_max, actual_width, actual_height)
+            
+            # Use WGS84 CRS (EPSG:4326)
+            from rasterio.crs import CRS
+            crs = CRS.from_epsg(4326)
+            
+            print(f"    Geotransform: origin=({lon_min:.4f}, {lat_max:.4f}), pixel_size=({pixel_width:.6f}, {pixel_height:.6f})")
             
             # Save patch as GeoTIFF
             with rasterio.open(
@@ -285,6 +310,7 @@ def process_sentinel3_zip(
                 width=patch_array.shape[2],
                 count=patch_array.shape[0],
                 dtype=patch_array.dtype,
+                crs=crs,
                 transform=transform,
                 compress='lzw'
             ) as dst:
