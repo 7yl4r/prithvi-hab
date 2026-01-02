@@ -175,6 +175,8 @@ def process_sentinel3_zip(
             with rasterio.open(f"netcdf:{geo_file}:longitude") as lon_src:
                 lon_data = lon_src.read(1)
             
+            print(f"    Image dimensions: {lat_data.shape[0]} rows x {lat_data.shape[1]} cols")
+            
             # Find the closest pixel to our target lat/lon
             # Calculate distance from each pixel to target point
             dist = np.sqrt((lat_data - lat)**2 + (lon_data - lon)**2)
@@ -187,15 +189,28 @@ def process_sentinel3_zip(
             half_size = patch_size // 2
             row_start = max(0, center_row - half_size)
             col_start = max(0, center_col - half_size)
-            row_end = min(lat_data.shape[0], row_start + patch_size)
-            col_end = min(lat_data.shape[1], col_start + patch_size)
+            
+            # Ensure we get exactly patch_size x patch_size if possible
+            row_end = row_start + patch_size
+            col_end = col_start + patch_size
             
             # Adjust if patch extends beyond bounds
+            if row_end > lat_data.shape[0]:
+                row_end = lat_data.shape[0]
+                row_start = max(0, row_end - patch_size)
+            
+            if col_end > lat_data.shape[1]:
+                col_end = lat_data.shape[1]
+                col_start = max(0, col_end - patch_size)
+            
             actual_height = row_end - row_start
             actual_width = col_end - col_start
             
+            print(f"    Extracting patch: rows {row_start}-{row_end}, cols {col_start}-{col_end}")
+            print(f"    Patch size: {actual_height} x {actual_width}")
+            
             if actual_height < patch_size or actual_width < patch_size:
-                print(f"    Warning: Patch truncated to {actual_height}x{actual_width}")
+                print(f"    Warning: Image too small, patch will be {actual_height}x{actual_width} instead of {patch_size}x{patch_size}")
             
             # Read all bands for this patch
             print(f"    Reading {len(nc_files)} bands...")
