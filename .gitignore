@@ -2,3 +2,4 @@
 kbrevis_bloom_records_obis.csv
 sentinel3_images/
 sentinel3_images_per_obis_record.csv
+downloaded_images_metadata.csv
