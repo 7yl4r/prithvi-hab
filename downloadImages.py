@@ -11,7 +11,7 @@ import stat
 # =====================================================================
 # === Configuration
 # =====================================================================
-OUTPUT_DIR = "sentinel3_images"  # Directory to save downloaded images
+OUTPUT_DIR = "sentinel2_images"  # Directory to save downloaded images
 MAX_RETRIES = 3  # Number of retry attempts for failed downloads
 RETRY_DELAY = 5  # Seconds to wait between retries
 TIMEOUT = 300  # Request timeout in seconds (5 minutes)
@@ -138,7 +138,7 @@ if not username or not password or not access_token:
 print("✓ Authentication successful!\n")
 
 # Load df from csv
-df = pd.read_csv("sentinel3_images_per_obis_record.csv")
+df = pd.read_csv("sentinel2_images_per_obis_record.csv")
 
 # Filter to only records with valid download URLs
 df = df[df['download_url'].notna()]

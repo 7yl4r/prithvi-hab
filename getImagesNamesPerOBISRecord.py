@@ -1,7 +1,7 @@
 # =====================================================================
 # === Configuration 
 # =====================================================================
-# Sentinel-3 coverage parameters
+# HLS (Harmonized Landsat Sentinel-2) coverage parameters
 TEMPORAL_WINDOW_DAYS = 3  # Search +/- 3 days from observation
 SPATIAL_BUFFER_KM = 50  # Buffer around point for spatial coverage
 # =====================================================================
@@ -15,14 +15,14 @@ import time
 # Load df from csv
 df = pd.read_csv("kbrevis_bloom_records_obis.csv")
 
-# limit to records with eventDate after launch of sentinel-3 (2016-02-16)
-df = df[pd.to_datetime(df['eventDate'], errors='coerce', utc=True) > pd.to_datetime("2016-02-16", utc=True)]
+# limit to records with eventDate after launch of HLS (2013-04-11 for Landsat 8)
+df = df[pd.to_datetime(df['eventDate'], errors='coerce', utc=True) > pd.to_datetime("2013-04-11", utc=True)]
 
 
 # Copernicus Data Space Ecosystem API endpoint
 CATALOG_URL = "https://catalogue.dataspace.copernicus.eu/odata/v1/Products"
 
-def search_sentinel3_images(
+def search_hls_images(
     lat: float,
     lon: float,
     date: str,
@@ -30,7 +30,7 @@ def search_sentinel3_images(
     buffer_km: float = SPATIAL_BUFFER_KM
 ) -> List[Dict]:
     """
-    Search for Sentinel-3 OLCI images near a given location and time.
+    Search for HLS (Harmonized Landsat Sentinel-2) images near a given location and time.
     
     Parameters:
     -----------
@@ -47,7 +47,7 @@ def search_sentinel3_images(
         
     Returns:
     --------
-    List[Dict] : List of matching Sentinel-3 products
+    List[Dict] : List of matching HLS products
     """
     try:
         obs_date = datetime.strptime(date, "%Y-%m-%d")
@@ -64,16 +64,18 @@ def search_sentinel3_images(
     # Convert buffer to degrees (approximate)
     buffer_deg = buffer_km / 111.0  # 1 degree ≈ 111 km
     
-    # Build OData query
-    query = (
-        f"$filter=Collection/Name eq 'SENTINEL-3' "
-        f"and contains(Name,'OL_2_WFR') "  # OLCI Water Full Resolution
+    # Build OData query for Sentinel-2 Level-2A
+    # Simplified query without cloud cover filter (can filter results later)
+    filter_query = (
+        f"Collection/Name eq 'SENTINEL-2' "
+        f"and contains(Name,'MSIL2A') "
         f"and ContentDate/Start ge {start_date.strftime('%Y-%m-%dT00:00:00.000Z')} "
         f"and ContentDate/Start le {end_date.strftime('%Y-%m-%dT23:59:59.999Z')} "
         f"and OData.CSC.Intersects(area=geography'SRID=4326;POINT({lon} {lat})')"
     )
     
     params = {
+        "$filter": filter_query,
         "$top": 100,  # Max results
         "$orderby": "ContentDate/Start asc"
     }
@@ -81,7 +83,7 @@ def search_sentinel3_images(
     try:
         response = requests.get(
             CATALOG_URL,
-            params={"$filter": query.replace("$filter=", ""), **params},
+            params=params,
             timeout=30
         )
         
@@ -125,12 +127,13 @@ def find_best_match(images: List[Dict], obs_date: str) -> Dict:
 # === Main Processing ===
 print(f"Processing {len(df)} K. brevis bloom records...")
 print(f"Temporal window: ±{TEMPORAL_WINDOW_DAYS} days")
-print(f"Spatial buffer: {SPATIAL_BUFFER_KM} km\n")
+print(f"Spatial buffer: {SPATIAL_BUFFER_KM} km")
+print(f"Using Sentinel-2 Level-2A (30m resolution)\n")
 
 results = []
 
 for idx, row in df.iterrows():
-    if idx > 9: 
+    if idx > 10: 
         break  # TODO: remove after testing
     # Extract location and date
     lat = row.get('decimalLatitude') or row.get('latitude')
@@ -149,8 +152,8 @@ for idx, row in df.iterrows():
     
     print(f"Record {idx}: Searching near ({lat}, {lon}) on {date}...")
     
-    # Search for Sentinel-3 images
-    images = search_sentinel3_images(lat, lon, date)
+    # Search for HLS/Sentinel-2 images
+    images = search_hls_images(lat, lon, date)
     
     # Debug: show first image structure if found
     # if images and idx < 3:  # Only for first few records
@@ -198,7 +201,7 @@ for idx, row in df.iterrows():
 results_df = pd.DataFrame(results)
 
 # Save results
-output_file = "sentinel3_images_per_obis_record.csv"
+output_file = "sentinel2_images_per_obis_record.csv"
 results_df.to_csv(output_file, index=False)
 print(f"\n✓ Results saved to {output_file}")
 
