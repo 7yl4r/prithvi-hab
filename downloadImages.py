@@ -236,11 +236,17 @@ successful_downloads = 0
 failed_downloads = 0
 skipped_downloads = 0
 
+# Track download metadata for CSV output
+download_records = []
+
 # Download each image
 for idx, row in df.iterrows():
     record_id = row['record_id']
     image_name = row['best_match_name']
     download_url = row['download_url']
+    observation_date = row['observation_date']
+    observation_lat = row['observation_lat']
+    observation_lon = row['observation_lon']
     
     if pd.isna(download_url) or pd.isna(image_name):
         print(f"Record {record_id}: Missing URL or name, skipping...")
@@ -258,12 +264,26 @@ for idx, row in df.iterrows():
     
     if success:
         successful_downloads += 1
+        # Add record to download metadata
+        download_records.append({
+            'observation_date': observation_date,
+            'observation_lat': observation_lat,
+            'observation_lon': observation_lon,
+            'image_filename': output_filename
+        })
     else:
         failed_downloads += 1
     
     # Small delay to be nice to the server
     time.sleep(1)
     print()
+
+# Save download metadata to CSV
+if download_records:
+    downloads_df = pd.DataFrame(download_records)
+    downloads_csv = "downloaded_images_metadata.csv"
+    downloads_df.to_csv(downloads_csv, index=False)
+    print(f"✓ Download metadata saved to {downloads_csv}\n")
 
 # Print summary
 print("=" * 60)
@@ -273,4 +293,6 @@ print(f"Successful downloads: {successful_downloads}")
 print(f"Failed downloads: {failed_downloads}")
 print(f"Skipped: {skipped_downloads}")
 print(f"\nImages saved to: {os.path.abspath(OUTPUT_DIR)}/")
+if download_records:
+    print(f"Metadata saved to: downloaded_images_metadata.csv")
 print("=" * 60) 
