@@ -4,7 +4,7 @@
 # HLS (Harmonized Landsat Sentinel-2) coverage parameters
 TEMPORAL_WINDOW_DAYS = 3  # Search +/- 3 days from observation
 SPATIAL_BUFFER_KM = 50  # Buffer around point for spatial coverage
-MAX_CLOUD_COVER = 20.0  # Maximum cloud cover percentage (0-100)
+MAX_CLOUD_COVER = 10.0  # Maximum cloud cover percentage (0-100)
 # =====================================================================
 
 import pandas as pd
@@ -12,6 +12,9 @@ from datetime import datetime, timedelta
 import requests
 from typing import List, Dict, Tuple
 import time
+import json
+import hashlib
+from pathlib import Path
 
 # Load df from csv
 df = pd.read_csv("kbrevis_bloom_records_obis.csv")
@@ -22,6 +25,36 @@ df = df[pd.to_datetime(df['eventDate'], errors='coerce', utc=True) > pd.to_datet
 
 # Copernicus Data Space Ecosystem API endpoint
 CATALOG_URL = "https://catalogue.dataspace.copernicus.eu/odata/v1/Products"
+CACHE_FILE = ".sentinel2_search_cache.json"
+
+# Load cache from disk
+def load_cache():
+    """Load the search cache from disk."""
+    cache_path = Path(CACHE_FILE)
+    if cache_path.exists():
+        try:
+            with open(cache_path, 'r') as f:
+                return json.load(f)
+        except (json.JSONDecodeError, IOError):
+            return {}
+    return {}
+
+def save_cache(cache):
+    """Save the search cache to disk."""
+    try:
+        with open(CACHE_FILE, 'w') as f:
+            json.dump(cache, f, indent=2)
+    except IOError as e:
+        print(f"Warning: Could not save cache: {e}")
+
+def get_cache_key(lat: float, lon: float, date: str, temporal_window: int, buffer_km: float) -> str:
+    """Generate a cache key for the search parameters."""
+    # Create a unique key based on search parameters
+    key_string = f"{lat:.6f}_{lon:.6f}_{date}_{temporal_window}_{buffer_km}"
+    return hashlib.md5(key_string.encode()).hexdigest()
+
+# Initialize cache
+search_cache = load_cache()
 
 def search_hls_images(
     lat: float,
@@ -32,6 +65,7 @@ def search_hls_images(
 ) -> List[Dict]:
     """
     Search for HLS (Harmonized Landsat Sentinel-2) images near a given location and time.
+    Uses a disk-based cache to avoid redundant API calls in subsequent runs.
     
     Parameters:
     -----------
@@ -50,6 +84,11 @@ def search_hls_images(
     --------
     List[Dict] : List of matching HLS products
     """
+    # Check cache first
+    cache_key = get_cache_key(lat, lon, date, temporal_window, buffer_km)
+    if cache_key in search_cache:
+        return search_cache[cache_key]
+    
     try:
         obs_date = datetime.strptime(date, "%Y-%m-%d")
     except ValueError:
@@ -91,7 +130,11 @@ def search_hls_images(
         
         if response.status_code == 200:
             data = response.json()
-            return data.get('value', [])
+            results = data.get('value', [])
+            # Cache the results
+            search_cache[cache_key] = results
+            save_cache(search_cache)
+            return results
         else:
             print(f"API Error: {response.status_code}")
             return []
@@ -175,12 +218,13 @@ print(f"Processing {len(df)} K. brevis bloom records...")
 print(f"Temporal window: ±{TEMPORAL_WINDOW_DAYS} days")
 print(f"Spatial buffer: {SPATIAL_BUFFER_KM} km")
 print(f"Max cloud cover: {MAX_CLOUD_COVER}%")
-print(f"Using Sentinel-2 Level-2A (30m resolution)\n")
+print(f"Using Sentinel-2 Level-2A (30m resolution)")
+print(f"Cache loaded: {len(search_cache)} entries from {CACHE_FILE}\n")
 
 results = []
 
 for idx, row in df.iterrows():
-    if idx > 20: # Limit for testing; TODO: remove or adjust as needed
+    if idx > 30: # Limit for testing; TODO: remove or adjust as needed
         break
     # Extract location and date
     lat = row.get('decimalLatitude') or row.get('latitude')
@@ -246,7 +290,10 @@ print(f"\n✓ Results saved to {output_file}")
 print("\n=== Summary ===")
 print(f"Total records processed: {len(results_df)}")
 print(f"Records with matches: {(results_df['num_images_found'] > 0).sum()}")
-print(f"Records without matches: {(results_df['num_images_found'] == 0).sum()}")
+print(f"Total images identified: {results_df['num_images_found'].sum()}")
 if (results_df['temporal_difference_days'].notna()).any():
     print(f"Average temporal difference: {results_df['temporal_difference_days'].mean():.2f} days")
     print(f"Median temporal difference: {results_df['temporal_difference_days'].median():.2f} days")
+if (results_df['cloud_cover_percentage'].notna()).any():
+    print(f"Average cloud cover: {results_df['cloud_cover_percentage'].mean():.2f}%")
+    print(f"Median cloud cover: {results_df['cloud_cover_percentage'].median():.2f}%")

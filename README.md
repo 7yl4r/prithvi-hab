@@ -1,4 +1,6 @@
-Searches OBIS for HAB blooms, fetches satellite images from Copernicus, and cuts patches for prithvi tuning.
+Workflow for building NASA Prithvi-EO tuning patches from OBIS records and Copernicus Sentinel-2 images.
+
+Searches OBIS for HAB blooms, fetches satellite images from Copernicus, and cuts tuning patches.
 
 # Setup
 Tested on Ubuntu 24.04 with Python 3.11.9.
