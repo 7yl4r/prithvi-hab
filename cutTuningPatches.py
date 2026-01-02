@@ -276,9 +276,35 @@ def process_sentinel2_zip(
             # Stack bands into a single array
             patch_array = np.stack(band_data_10m, axis=0)
             
-            # Print statistics
+            # Check data type and statistics
+            print(f"    Patch data type: {patch_array.dtype}")
             print(f"    Patch data shape: {patch_array.shape} ({len(band_names)} bands)")
             print(f"    Patch data range: {patch_array.min()} to {patch_array.max()}")
+            
+            # Check for nodata values
+            # Sentinel-2 typically uses 0 as nodata for L2A products
+            # Also check for extremely low values or all zeros
+            nodata_mask = (patch_array == 0)
+            nodata_percentage = np.sum(nodata_mask) / patch_array.size * 100
+            
+            # Check if patch contains all nodata values
+            if np.all(nodata_mask):
+                print(f"    Warning: Patch contains all nodata values (zeros), skipping...")
+                return "nan"
+            
+            # Check if patch contains mostly nodata values (e.g., > 50%)
+            if nodata_percentage > 50:
+                print(f"    Warning: Patch contains {nodata_percentage:.1f}% nodata values, skipping...")
+                return "nan"
+            
+            # Additional check: if all bands have very low values (all < 100), likely bad data
+            if np.all(patch_array < 100):
+                print(f"    Warning: Patch has suspiciously low values (all < 100), likely bad data, skipping...")
+                return "nan"
+            
+            # Print statistics
+            print(f"    Nodata percentage: {nodata_percentage:.2f}%")
+            print(f"    Valid pixels: {np.sum(~nodata_mask)} / {patch_array.size}")
             print(f"    Bands included: {', '.join(band_names)}")
             
             # Save patch as GeoTIFF
@@ -324,6 +350,7 @@ print(f"Found {len(df)} records\n")
 # Process each record
 successful = 0
 failed = 0
+skipped_nan = 0
 
 for idx, row in df.iterrows():
     obs_date = row['observation_date']
@@ -357,9 +384,12 @@ for idx, row in df.iterrows():
         image_path, obs_lat, obs_lon, output_path, PATCH_SIZE
     )
     
-    if success:
+    if success == True:
         print(f"  ✓ Patch saved: {output_filename}")
         successful += 1
+    elif success == "nan":
+        print(f"  ⊘ Skipped due to NaN values")
+        skipped_nan += 1
     else:
         print(f"  ✗ Failed to extract patch")
         failed += 1
@@ -371,6 +401,7 @@ print("=" * 60)
 print("=== Summary ===")
 print(f"Total records: {len(df)}")
 print(f"Successful extractions: {successful}")
+print(f"Skipped (NaN values): {skipped_nan}")
 print(f"Failed extractions: {failed}")
 print(f"\nPatches saved to: {os.path.abspath(OUTPUT_DIR)}/")
 print("=" * 60)
