@@ -11,7 +11,7 @@ import stat
 # =====================================================================
 # === Configuration
 # =====================================================================
-OUTPUT_DIR = "sentinel2_images"  # Directory to save downloaded images
+OUTPUT_DIR = "/media/tylar/T7/sentinel2_images"  # Directory to save downloaded images
 MAX_RETRIES = 3  # Number of retry attempts for failed downloads
 RETRY_DELAY = 5  # Seconds to wait between retries
 TIMEOUT = 300  # Request timeout in seconds (5 minutes)

@@ -224,8 +224,8 @@ print(f"Cache loaded: {len(search_cache)} entries from {CACHE_FILE}\n")
 results = []
 
 for idx, row in df.iterrows():
-    if idx > 30: # Limit for testing; TODO: remove or adjust as needed
-        break
+    # if idx > 30: # Limit for testing; TODO: remove or adjust as needed
+    #     break
     # Extract location and date
     lat = row.get('decimalLatitude') or row.get('latitude')
     lon = row.get('decimalLongitude') or row.get('longitude')
